@@ -462,6 +462,7 @@ div.hint-scrollable {
     let pageObserver = null;
     let refreshTimer = null;
     let scrolling = false;
+    const onWindowResize = () => scheduleRefresh(120);
 
     function allocateHintLabel() {
         const alphabet = Array.from(new Set(characters.toUpperCase().split("")));
@@ -551,6 +552,7 @@ div.hint-scrollable {
         pageObserver.observe(document.documentElement, {
             subtree: true,
             childList: true,
+            characterData: true,
             attributes: true,
             attributeFilter: [
                 "style", "class", "hidden", "disabled", "readonly",
@@ -558,6 +560,7 @@ div.hint-scrollable {
                 "aria-disabled", "contenteditable"
             ]
         });
+        window.addEventListener("resize", onWindowResize);
     }
 
     function isCapital(key) {
@@ -639,6 +642,7 @@ div.hint-scrollable {
             pageObserver.disconnect();
             pageObserver = null;
         }
+        window.removeEventListener("resize", onWindowResize);
         if (refreshTimer !== null) {
             clearTimeout(refreshTimer);
             refreshTimer = null;

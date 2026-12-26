@@ -263,7 +263,8 @@ div.hint-scrollable {
     function isHintElementInViewport(element) {
         if (!element || element.isConnected === false) return false;
         const rect = element.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0
+        return isElementDrawn(element, rect)
+            && getComputedStyle(element).visibility !== 'hidden'
             && rect.bottom > 0 && rect.right > 0
             && rect.top < window.innerHeight && rect.left < window.innerWidth;
     }
@@ -576,10 +577,12 @@ div.hint-scrollable {
                 return text.indexOf(textFilter) !== -1;
             });
         }
-        var hintLabels = self.genLabels(hints.length);
-        hints.forEach(function(e, i) {
-            e.label = hintLabels[i];
-            setSanitizedContent(e, hintLabels[i]);
+        hints.forEach(function(hint) {
+            const label = hintLabelRegistry && hintLabelRegistry.get(hint.link);
+            if (label) {
+                hint.label = label;
+                setSanitizedContent(hint, label);
+            }
         });
     }
 

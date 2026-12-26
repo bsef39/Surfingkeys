@@ -271,11 +271,32 @@ div.hint-scrollable {
 
     function startPageMutationObserver() {
         if (pageMutationObserver || !document.documentElement) return;
+        const observedShadowRoots = new Set();
+        const observeOpenShadowRoots = () => {
+            const roots = [document];
+            while (roots.length) {
+                const root = roots.pop();
+                const elements = root.querySelectorAll ? root.querySelectorAll('*') : [];
+                elements.forEach((element) => {
+                    if (element.shadowRoot && element.shadowRoot !== hintsHost.shadowRoot
+                        && !observedShadowRoots.has(element.shadowRoot)) {
+                        observedShadowRoots.add(element.shadowRoot);
+                        pageMutationObserver.observe(element.shadowRoot, {
+                            subtree: true, childList: true, attributes: true,
+                            attributeFilter: ['href', 'role', 'disabled', 'hidden', 'style', 'class', 'aria-hidden']
+                        });
+                        roots.push(element.shadowRoot);
+                    }
+                });
+            }
+        };
         pageMutationObserver = new MutationObserver((mutations) => {
+            observeOpenShadowRoots();
             const relevant = mutations.some((mutation) => {
                 const target = mutation.target.nodeType === Node.ELEMENT_NODE
                     ? mutation.target : mutation.target.parentElement;
-                return target && !hintsHost.contains(target) && !hintsHost.shadowRoot?.contains(target);
+                return target && !hintsHost.contains(target)
+                    && !(hintsHost.shadowRoot && hintsHost.shadowRoot.contains(target));
             });
             if (!relevant || Mode.getCurrent() !== self) return;
             clearTimeout(mutationRefreshTimer);
@@ -287,6 +308,7 @@ div.hint-scrollable {
             subtree: true, childList: true, attributes: true,
             attributeFilter: ['href', 'role', 'disabled', 'hidden', 'style', 'class', 'aria-hidden']
         });
+        observeOpenShadowRoots();
     }
 
     function stopPageMutationObserver() {
@@ -624,6 +646,7 @@ div.hint-scrollable {
             return;
         }
         var start = new Date().getTime();
+        setSanitizedContent(holder, "");
         var found = createHints(_cssSelector, _lastCreateAttrs);
         if (found > 0) {
             self.statusLine += " - " + (new Date().getTime() - start) + "ms / " + found;

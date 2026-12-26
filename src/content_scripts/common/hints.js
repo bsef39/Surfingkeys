@@ -2,6 +2,7 @@ import { RUNTIME, dispatchSKEvent, runtime } from './runtime.js';
 import Mode from './mode';
 import KeyboardUtils from './keyboardUtils';
 import Trie from './trie';
+import HintLabelRegistry from './hintLabelRegistry.js';
 import toMarkdown from './pageMarkdown.js';
 import {
     createElementWithContent,
@@ -255,6 +256,50 @@ div.hint-scrollable {
      * Hints.setCharacters("asdgqwertzxcvb");
      */
     let excludedScrollKeys = [];
+    let hintLabelRegistry = null;
+    let pageMutationObserver = null;
+    let mutationRefreshTimer = null;
+
+    function isHintElementInViewport(element) {
+        if (!element || element.isConnected === false) return false;
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0
+            && rect.bottom > 0 && rect.right > 0
+            && rect.top < window.innerHeight && rect.left < window.innerWidth;
+    }
+
+    function startPageMutationObserver() {
+        if (pageMutationObserver || !document.documentElement) return;
+        pageMutationObserver = new MutationObserver((mutations) => {
+            const relevant = mutations.some((mutation) => {
+                const target = mutation.target.nodeType === Node.ELEMENT_NODE
+                    ? mutation.target : mutation.target.parentElement;
+                return target && !hintsHost.contains(target) && !hintsHost.shadowRoot?.contains(target);
+            });
+            if (!relevant || Mode.getCurrent() !== self) return;
+            clearTimeout(mutationRefreshTimer);
+            mutationRefreshTimer = setTimeout(() => {
+                if (Mode.getCurrent() === self) resetHints();
+            }, 120);
+        });
+        pageMutationObserver.observe(document.documentElement, {
+            subtree: true, childList: true, attributes: true,
+            attributeFilter: ['href', 'role', 'disabled', 'hidden', 'style', 'class', 'aria-hidden']
+        });
+    }
+
+    function stopPageMutationObserver() {
+        if (pageMutationObserver) pageMutationObserver.disconnect();
+        pageMutationObserver = null;
+        clearTimeout(mutationRefreshTimer);
+        mutationRefreshTimer = null;
+    }
+
+    self.onExit = function() {
+        stopPageMutationObserver();
+        if (hintLabelRegistry) hintLabelRegistry.releaseAll();
+        hintLabelRegistry = null;
+    };
     self.setCharacters = function(chars) {
         characters = chars;
         for (const c of chars) {
@@ -748,7 +793,8 @@ div.hint-scrollable {
 
     function placeHints(elements) {
         _initHolder('click');
-        const hintLabels = self.genLabels(elements.length);
+        if (!hintLabelRegistry) hintLabelRegistry = new HintLabelRegistry(characters);
+        const hintLabels = hintLabelRegistry.reconcile(elements, isHintElementInViewport);
         const bof = self.coordinate();
         const style = createElementWithContent("style", _styleForClick);
         holder.prepend(style);

@@ -303,8 +303,16 @@ div.hint-scrollable {
             const relevant = mutations.some((mutation) => {
                 const target = mutation.target.nodeType === Node.ELEMENT_NODE
                     ? mutation.target : mutation.target.parentElement;
-                return target && !hintsHost.contains(target)
-                    && !(hintsHost.shadowRoot && hintsHost.shadowRoot.contains(target));
+                if (!target || hintsHost.contains(target)
+                    || (hintsHost.shadowRoot && hintsHost.shadowRoot.contains(target))) {
+                    return false;
+                }
+                const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
+                // placeHintsHost() may move the Surfingkeys host within the page.
+                // That bookkeeping mutation is not a page-content change.
+                return changedNodes.length === 0 || changedNodes.some((node) =>
+                    node !== hintsHost && !(node.nodeType === Node.ELEMENT_NODE && hintsHost.contains(node))
+                );
             });
             if (!relevant || Mode.getCurrent() !== self) return;
             if (Mode.getCurrent() === self) scheduleHintRefresh(120);

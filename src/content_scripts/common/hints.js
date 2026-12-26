@@ -459,35 +459,82 @@ div.hint-scrollable {
     let elementLabels = new WeakMap();
     const activeElementLabels = new Map();
     const usedHintLabels = new Set();
+    let availableHintLabels = [];
+    const availableHintLabelSet = new Set();
+    let labelPoolCapacity = 0;
     let pageObserver = null;
     let refreshTimer = null;
     let scrolling = false;
     const onWindowResize = () => scheduleRefresh(120);
 
-    function allocateHintLabel() {
-        const alphabet = Array.from(new Set(characters.toUpperCase().split("")));
-        if (alphabet.length < 2) {
-            throw new Error("Persistent hints require at least two distinct hint characters.");
-        }
+    function resetHintLabels() {
+        activeElementLabels.clear();
+        usedHintLabels.clear();
+        availableHintLabels = [];
+        availableHintLabelSet.clear();
+        labelPoolCapacity = 0;
+        elementLabels = new WeakMap();
+    }
 
-        // Reserve the first character exclusively as an extension prefix. This
-        // keeps labels prefix-free while allowing new labels without changing
-        // labels already assigned during the current hinting session.
-        const extension = alphabet[0];
-        const endings = alphabet.slice(1);
-        for (const character of endings) {
-            if (!usedHintLabels.has(character)) {
-                return character;
+    function labelConflictsWithActive(label) {
+        for (const activeLabel of usedHintLabels) {
+            if (label.startsWith(activeLabel) || activeLabel.startsWith(label)) {
+                return true;
             }
         }
-        for (let depth = 1; ; depth++) {
-            for (const character of endings) {
-                const label = extension.repeat(depth) + character;
-                if (!usedHintLabels.has(label)) {
-                    return label;
+        return false;
+    }
+
+    function addAvailableHintLabel(label, first) {
+        if (availableHintLabelSet.has(label)) {
+            return;
+        }
+        availableHintLabelSet.add(label);
+        if (first) {
+            availableHintLabels.unshift(label);
+        } else {
+            availableHintLabels.push(label);
+        }
+    }
+
+    function refillHintLabels(minimum) {
+        let capacity = Math.max(
+            128,
+            labelPoolCapacity * 2,
+            activeElementLabels.size + minimum + 32
+        );
+
+        while (true) {
+            labelPoolCapacity = capacity;
+            // Surfingkeys' own generator produces a compact, prefix-free
+            // frontier. Keep a reserve so viewport churn can reuse labels
+            // without having to lengthen or renumber the labels in use.
+            for (const label of self.genLabels(capacity)) {
+                if (!labelConflictsWithActive(label)) {
+                    addAvailableHintLabel(label, false);
                 }
             }
+
+            const usable = availableHintLabels.reduce((count, label) =>
+                count + (labelConflictsWithActive(label) ? 0 : 1), 0);
+            if (usable >= minimum) {
+                return;
+            }
+            capacity *= 2;
         }
+    }
+
+    function allocateHintLabel() {
+        while (availableHintLabels.length > 0) {
+            const label = availableHintLabels.shift();
+            availableHintLabelSet.delete(label);
+            if (!labelConflictsWithActive(label)) {
+                return label;
+            }
+        }
+
+        refillHintLabels(1);
+        return allocateHintLabel();
     }
 
     function updateHintLabels(elements) {
@@ -497,6 +544,8 @@ div.hint-scrollable {
                 activeElementLabels.delete(element);
                 usedHintLabels.delete(label);
                 elementLabels.delete(element);
+                // Reuse a departed element's label before allocating a new one.
+                addAvailableHintLabel(label, true);
             }
         }
 
@@ -652,9 +701,7 @@ div.hint-scrollable {
 
     function hide() {
         stopWatchingPage();
-        activeElementLabels.clear();
-        usedHintLabels.clear();
-        elementLabels = new WeakMap();
+        resetHintLabels();
         // To reset default behaviours here is necessary, as some hint my be hit without creation.
         behaviours = {
             mouseEvents: MOUSE_EVENTS
@@ -804,9 +851,7 @@ div.hint-scrollable {
 
     self.onExit = function() {
         stopWatchingPage();
-        activeElementLabels.clear();
-        usedHintLabels.clear();
-        elementLabels = new WeakMap();
+        resetHintLabels();
     };
 
     initSKFunctionListener("hints", {
@@ -1177,9 +1222,7 @@ div.hint-scrollable {
 
         // save last used attributes, which will be reused if the user scrolls while the hints are still open
         stopWatchingPage();
-        activeElementLabels.clear();
-        usedHintLabels.clear();
-        elementLabels = new WeakMap();
+        resetHintLabels();
         _cssSelector = cssSelector;
         _onHintKey = onHintKey;
         _lastCreateAttrs = attrs || {};

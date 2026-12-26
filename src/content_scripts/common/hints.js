@@ -435,7 +435,7 @@ div.hint-scrollable {
                 }
 
                 if (behaviours.multipleHits) {
-                    setTimeout(resetHints, 300);
+                    scheduleRefresh(300);
                 }
             });
         }
@@ -456,6 +456,109 @@ div.hint-scrollable {
     var _lastCreateAttrs = {},
         _onHintKey = self.dispatchMouseClick,
         _cssSelector = "";
+    let elementLabels = new WeakMap();
+    const activeElementLabels = new Map();
+    const usedHintLabels = new Set();
+    let pageObserver = null;
+    let refreshTimer = null;
+    let scrolling = false;
+
+    function allocateHintLabel() {
+        const alphabet = Array.from(new Set(characters.toUpperCase().split("")));
+        if (alphabet.length < 2) {
+            throw new Error("Persistent hints require at least two distinct hint characters.");
+        }
+
+        // Reserve the first character exclusively as an extension prefix. This
+        // keeps labels prefix-free while allowing new labels without changing
+        // labels already assigned during the current hinting session.
+        const extension = alphabet[0];
+        const endings = alphabet.slice(1);
+        for (const character of endings) {
+            if (!usedHintLabels.has(character)) {
+                return character;
+            }
+        }
+        for (let depth = 1; ; depth++) {
+            for (const character of endings) {
+                const label = extension.repeat(depth) + character;
+                if (!usedHintLabels.has(label)) {
+                    return label;
+                }
+            }
+        }
+    }
+
+    function updateHintLabels(elements) {
+        const current = new Set(elements);
+        for (const [element, label] of activeElementLabels) {
+            if (!current.has(element)) {
+                activeElementLabels.delete(element);
+                usedHintLabels.delete(label);
+                elementLabels.delete(element);
+            }
+        }
+
+        return elements.map(function(element) {
+            let label = elementLabels.get(element);
+            if (!label || !usedHintLabels.has(label)) {
+                label = allocateHintLabel();
+                elementLabels.set(element, label);
+                activeElementLabels.set(element, label);
+                usedHintLabels.add(label);
+            }
+            return label;
+        });
+    }
+
+    function isHintUiNode(node) {
+        const element = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+        return !!element && (element === hintsHost ||
+            element.classList && element.classList.contains("surfingkeys_hints_host") ||
+            hintsHost.contains(element));
+    }
+
+    function isHintUiMutation(record) {
+        const changed = [...record.addedNodes, ...record.removedNodes];
+        if (changed.length > 0 && changed.every(isHintUiNode)) {
+            return true;
+        }
+        return isHintUiNode(record.target);
+    }
+
+    function scheduleRefresh(delay) {
+        if (scrolling || Mode.getCurrent() !== self) {
+            return;
+        }
+        if (refreshTimer !== null) {
+            clearTimeout(refreshTimer);
+        }
+        refreshTimer = setTimeout(function() {
+            refreshTimer = null;
+            if (!scrolling && Mode.getCurrent() === self) {
+                resetHints();
+            }
+        }, delay);
+    }
+
+    function startWatchingPage() {
+        stopWatchingPage();
+        pageObserver = new MutationObserver(function(records) {
+            if (records.some(record => !isHintUiMutation(record))) {
+                scheduleRefresh(120);
+            }
+        });
+        pageObserver.observe(document.documentElement, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            attributeFilter: [
+                "style", "class", "hidden", "disabled", "readonly",
+                "href", "role", "tabindex", "aria-hidden",
+                "aria-disabled", "contenteditable"
+            ]
+        });
+    }
 
     function isCapital(key) {
         return key === key.toUpperCase() &&
@@ -517,28 +620,37 @@ div.hint-scrollable {
     }
 
     function refreshByTextFilter() {
-        var hints = holder.querySelectorAll('div');
-        hints = Array.from(hints);
-        if (textFilter.length > 0) {
-            hints = hints.filter(function(hint) {
-                hint.label = "";
-                setSanitizedContent(hint, "");
-                var e = hint.link;
-                var text = e.innerText;
-                if (text === undefined) {
-                    text = e[0] ? e[0].textContent : "";
-                }
-                return text.indexOf(textFilter) !== -1;
-            });
-        }
-        var hintLabels = self.genLabels(hints.length);
-        hints.forEach(function(e, i) {
-            e.label = hintLabels[i];
-            setSanitizedContent(e, hintLabels[i]);
+        const hints = holder.querySelectorAll('div');
+        hints.forEach(function(hint) {
+            const element = hint.link;
+            let text = element.innerText;
+            if (text === undefined) {
+                text = element[0] ? element[0].textContent : element.textContent || "";
+            }
+            const matches = textFilter.length === 0 || text.indexOf(textFilter) !== -1;
+            hint.style.display = matches ? "" : "none";
+            hint.label = matches ? hint.persistentLabel : "";
+            setSanitizedContent(hint, matches ? hint.persistentLabel : "");
         });
     }
 
+    function stopWatchingPage() {
+        if (pageObserver) {
+            pageObserver.disconnect();
+            pageObserver = null;
+        }
+        if (refreshTimer !== null) {
+            clearTimeout(refreshTimer);
+            refreshTimer = null;
+        }
+        scrolling = false;
+    }
+
     function hide() {
+        stopWatchingPage();
+        activeElementLabels.clear();
+        usedHintLabels.clear();
+        elementLabels = new WeakMap();
         // To reset default behaviours here is necessary, as some hint my be hit without creation.
         behaviours = {
             mouseEvents: MOUSE_EVENTS
@@ -668,6 +780,11 @@ div.hint-scrollable {
     };
 
     self.onScrollStarted = () => {
+        scrolling = true;
+        if (refreshTimer !== null) {
+            clearTimeout(refreshTimer);
+            refreshTimer = null;
+        }
         if (!document.documentElement.contains(hintsHost)) {
             return;
         }
@@ -676,7 +793,17 @@ div.hint-scrollable {
         prefix = "";
     };
 
-    self.onScrollDone = resetHints;
+    self.onScrollDone = () => {
+        scrolling = false;
+        resetHints();
+    };
+
+    self.onExit = function() {
+        stopWatchingPage();
+        activeElementLabels.clear();
+        usedHintLabels.clear();
+        elementLabels = new WeakMap();
+    };
 
     initSKFunctionListener("hints", {
         scrollStarted: () => {
@@ -748,7 +875,7 @@ div.hint-scrollable {
 
     function placeHints(elements) {
         _initHolder('click');
-        const hintLabels = self.genLabels(elements.length);
+        const hintLabels = updateHintLabels(elements);
         const bof = self.coordinate();
         const style = createElementWithContent("style", _styleForClick);
         holder.prepend(style);
@@ -791,6 +918,7 @@ div.hint-scrollable {
             }
             link.zIndex = link.style.zIndex;
             link.label = hintLabels[i];
+            link.persistentLabel = hintLabels[i];
             link.link = elm;
 
             lastTop = lTop;
@@ -823,6 +951,8 @@ div.hint-scrollable {
         elements = filterInvisibleElements(elements);
         if (elements.length > 0) {
             placeHints(elements);
+        } else {
+            updateHintLabels([]);
         }
         return elements.length;
     }
@@ -856,6 +986,8 @@ div.hint-scrollable {
 
         if (elements.length > 0) {
             placeHints(elements);
+        } else {
+            updateHintLabels([]);
         }
 
         return elements.length;
@@ -940,6 +1072,7 @@ div.hint-scrollable {
             var hintLabels = self.genLabels(elements.length);
             elements.forEach(function(e, i) {
                 e.label = hintLabels[i];
+                e.persistentLabel = hintLabels[i];
                 setSanitizedContent(e, hintLabels[i]);
                 holder.append(e);
             });
@@ -1039,6 +1172,10 @@ div.hint-scrollable {
         }
 
         // save last used attributes, which will be reused if the user scrolls while the hints are still open
+        stopWatchingPage();
+        activeElementLabels.clear();
+        usedHintLabels.clear();
+        elementLabels = new WeakMap();
         _cssSelector = cssSelector;
         _onHintKey = onHintKey;
         _lastCreateAttrs = attrs || {};
@@ -1048,6 +1185,7 @@ div.hint-scrollable {
         if (found > (runtime.conf.hintExplicit ? 0 : 1)) {
             self.statusLine += " - " + (new Date().getTime() - start) + "ms / " + found;
             self.enter();
+            startWatchingPage();
         } else {
             handleHint();
         }

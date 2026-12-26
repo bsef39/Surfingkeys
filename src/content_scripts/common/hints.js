@@ -258,7 +258,15 @@ div.hint-scrollable {
     let excludedScrollKeys = [];
     let hintLabelRegistry = null;
     let pageMutationObserver = null;
-    let mutationRefreshTimer = null;
+    let hintRefreshTimer = null;
+
+    function scheduleHintRefresh(delay) {
+        clearTimeout(hintRefreshTimer);
+        hintRefreshTimer = setTimeout(() => {
+            hintRefreshTimer = null;
+            resetHints();
+        }, delay);
+    }
 
     function isHintElementInViewport(element) {
         if (!element || element.isConnected === false) return false;
@@ -299,10 +307,7 @@ div.hint-scrollable {
                     && !(hintsHost.shadowRoot && hintsHost.shadowRoot.contains(target));
             });
             if (!relevant || Mode.getCurrent() !== self) return;
-            clearTimeout(mutationRefreshTimer);
-            mutationRefreshTimer = setTimeout(() => {
-                if (Mode.getCurrent() === self) resetHints();
-            }, 120);
+            if (Mode.getCurrent() === self) scheduleHintRefresh(120);
         });
         pageMutationObserver.observe(document.documentElement, {
             subtree: true, childList: true, attributes: true,
@@ -314,8 +319,8 @@ div.hint-scrollable {
     function stopPageMutationObserver() {
         if (pageMutationObserver) pageMutationObserver.disconnect();
         pageMutationObserver = null;
-        clearTimeout(mutationRefreshTimer);
-        mutationRefreshTimer = null;
+        clearTimeout(hintRefreshTimer);
+        hintRefreshTimer = null;
     }
 
     self.onExit = function() {
@@ -503,7 +508,7 @@ div.hint-scrollable {
                 }
 
                 if (behaviours.multipleHits) {
-                    setTimeout(resetHints, 300);
+                    scheduleHintRefresh(300);
                 }
             });
         }
@@ -747,7 +752,11 @@ div.hint-scrollable {
         prefix = "";
     };
 
-    self.onScrollDone = resetHints;
+    self.onScrollDone = () => {
+        clearTimeout(hintRefreshTimer);
+        hintRefreshTimer = null;
+        resetHints();
+    };
 
     initSKFunctionListener("hints", {
         scrollStarted: () => {
